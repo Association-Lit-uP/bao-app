@@ -40,6 +40,7 @@ interface AnalyseRow {
   scores_detail: Record<string, any> | null; // 🆕 plus tolérant pour gérer anciens formats {q1,q2,zone}
   alertes: string[] | null;
   analysis_text?: string | null; // 🆕 texte de l'analyse IA pour diagnostic-pro
+  bilan_action?: string | null; // 🆕 bilan d'action à copier (étape optionnelle du diagnostic pro)
   created_at: string;
 }
 
@@ -733,6 +734,7 @@ function AnalyseDetailModal({ analyse, onClose }: { analyse: AnalyseRow; onClose
   const alertes = analyse.alertes || [];
   const isPro = analyse.type_eval === "diagnostic_pro"; // 🆕
   const [copied, setCopied] = useState(false);
+  const [bilanCopie, setBilanCopie] = useState(false); // 🆕 copie du bilan d'action
 
   // Protection : ne traiter scores que si ce sont bien des nombres
   const safeScores: Record<string, number> = {};
@@ -835,6 +837,36 @@ function AnalyseDetailModal({ analyse, onClose }: { analyse: AnalyseRow; onClose
                 style={{ fontSize: "14px", lineHeight: 1.7, color: "#2B3442" }}
                 dangerouslySetInnerHTML={{ __html: renderMarkdownLite(analyse.analysis_text) }}
               />
+
+              {/* 🆕 Bilan d'action à copier, si l'étape optionnelle a été remplie */}
+              {analyse.bilan_action && (
+                <div style={{ marginTop: "20px", background: "#fef9e7", borderLeft: "4px solid #FCC33E", borderRadius: "12px", padding: "16px 18px" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", marginBottom: "10px", flexWrap: "wrap" }}>
+                    <h3 style={{ fontSize: "15px", fontWeight: 800, color: "#2B3442", margin: 0 }}>📋 Bilan d&apos;action à copier</h3>
+                    <button
+                      onClick={() => {
+                        navigator.clipboard.writeText(analyse.bilan_action || "").then(() => {
+                          setBilanCopie(true);
+                          setTimeout(() => setBilanCopie(false), 2500);
+                        });
+                      }}
+                      style={{
+                        padding: "8px 16px", borderRadius: "18px", fontSize: "12px", fontWeight: 700,
+                        cursor: "pointer", border: "none", fontFamily: "inherit",
+                        background: bilanCopie ? "#16a34a" : "#00989D", color: "white", transition: "background 0.2s",
+                      }}
+                    >
+                      {bilanCopie ? "✓ Copié !" : "Copier le texte"}
+                    </button>
+                  </div>
+                  <div style={{ whiteSpace: "pre-wrap", fontSize: "13px", lineHeight: 1.65, color: "#2B3442", background: "white", borderRadius: "8px", padding: "12px 14px", border: "1px solid #e5e7eb" }}>
+                    {analyse.bilan_action}
+                  </div>
+                  <div style={{ fontSize: "12px", color: "#6b7280", fontStyle: "italic", marginTop: "8px" }}>
+                    ⚠️ Relisez et adaptez ce texte avant de le transmettre : il a été rédigé par une IA à partir de vos réponses.
+                  </div>
+                </div>
+              )}
             </div>
           ) : (
             <div style={{
