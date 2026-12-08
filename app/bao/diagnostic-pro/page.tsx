@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import AppHeader from "@/components/AppHeader";
 import BetaDiagnosticModal from "@/components/BetaDiagnosticModal";
 import Link from "next/link";
+import { Copy, Check } from "lucide-react";
 
 /* ═══════════════════════════════════════════
    TYPES
@@ -282,8 +283,24 @@ function renderMarkdown(text: string): string {
 // Clé localStorage : l'avertissement « version bêta » a été lu sur ce navigateur
 const BETA_VU_KEY = "bao_diagnostic_pro_beta_vu";
 
+// Repère fixe qui sépare, dans la réponse IA, l'analyse du bilan d'action.
+// Il doit rester identique dans le prompt et dans le découpage de la réponse.
+const BILAN_MARQUEUR = "=== BILAN D'ACTION ===";
+
+/** Champs saisis à l'étape optionnelle « Bilan d'action ». Tous facultatifs. */
+interface BilanChamps {
+  nb_seances: string;
+  nb_heures: string;
+  description: string;
+  commentaire: string;
+}
+
+function bilanEstRempli(b: BilanChamps): boolean {
+  return Boolean(b.nb_seances.trim() || b.nb_heures.trim() || b.description.trim() || b.commentaire.trim());
+}
+
 export default function DiagnosticProPage() {
-  const [step, setStep] = useState(0); // 0=contexte, 1=évaluation, 2=résultats
+  const [step, setStep] = useState(0); // 0=contexte, 1=évaluation, 2=bilan d'action (optionnel), 3=résultats
   const [ctx, setCtx] = useState<ContextData>({
     nom_atelier: "", objectif: "", type_accompagnement: "", nb_jeunes: "", tranches_age: [],
     type_organisation: "", autre_organisation: "", connaissance_jeunes: "", autre_connaissance: "",
@@ -298,6 +315,10 @@ export default function DiagnosticProPage() {
   const [loading, setLoading] = useState(false);
   const [results, setResults] = useState<CleResult[]>([]);
   const [analysisText, setAnalysisText] = useState("");
+  // Étape optionnelle « Bilan d'action » : champs saisis et texte généré par l'IA
+  const [bilan, setBilan] = useState<BilanChamps>({ nb_seances: "", nb_heures: "", description: "", commentaire: "" });
+  const [bilanText, setBilanText] = useState("");
+  const [bilanCopie, setBilanCopie] = useState(false);
   const [contributions, setContributions] = useState<Record<string, string>>({});
   const [chatMessages, setChatMessages] = useState<Message[]>([]);
   const [chatInput, setChatInput] = useState("");
@@ -367,11 +388,14 @@ export default function DiagnosticProPage() {
     });
   }
 
-  /* ── Submit ── */
-  async function handleSubmit() {
+  /* ── Submit ──
+     skipBilan=true : « Passer cette étape », le diagnostic est lancé sans bilan d'action. */
+  async function handleSubmit(skipBilan = false) {
     setLoading(true);
     setSavedAnalysisId(null); // reset à chaque nouveau diagnostic
     setSaveError("");
+    setBilanText("");
+    setBilanCopie(false);
     const res = computeResults();
     setResults(res);
 
@@ -380,6 +404,43 @@ export default function DiagnosticProPage() {
     const travailler = res.filter(r => r.zone === "travailler");
 
     const precisionsText = res.filter(r => r.precision).map(r => `${r.emoji} ${r.nom} : "${r.precision}"`).join("\n");
+
+    // Bilan d'action : statistiques calculées ici (et non par l'IA, pour éviter
+    // toute erreur d'arithmétique) puis citées telles quelles dans le bilan.
+    const avecBilan = !skipBilan && bilanEstRempli(bilan);
+    let sectionBilan = "";
+    if (avecBilan) {
+      const notes = Object.values(answers).filter(v => v !== 0); // 0 = « Je ne sais pas »
+      const positives = notes.filter(v => v >= 4).length;
+      const pctPositives = notes.length > 0 ? Math.round((positives / notes.length) * 100) : 0;
+      const moyennes = res
+        .map(r => {
+          const vals = [r.q1, r.q2].filter(v => v !== null && v !== 0) as number[];
+          if (vals.length === 0) return null;
+          const m = vals.reduce((a, b) => a + b, 0) / vals.length;
+          return `${r.nom} ${m.toFixed(1).replace(".", ",")}/5`;
+        })
+        .filter(Boolean)
+        .join(" ; ");
+
+      sectionBilan = `
+
+BILAN D'ACTION DEMANDÉ :
+Le professionnel souhaite un bilan d'action à transmettre (rapport d'activité, financeur, hiérarchie). Champs saisis :
+- Nombre de séances : ${bilan.nb_seances.trim() || "non précisé"}
+- Nombre d'heures au total : ${bilan.nb_heures.trim() || "non précisé"}
+- Description synthétique de l'action : ${bilan.description.trim() ? `"${bilan.description.trim()}"` : "non précisée"}
+- Commentaire sur le déroulé : ${bilan.commentaire.trim() ? `"${bilan.commentaire.trim()}"` : "non précisé"}
+
+STATISTIQUES DE L'ÉVALUATION (déjà calculées, à citer telles quelles sans les recalculer) :
+- Clés en zone d'appui : ${appui.length} sur 9${appui.length ? ` (${appui.map(r => r.nom).join(", ")})` : ""}
+- Clés à explorer : ${explorer.length} sur 9${explorer.length ? ` (${explorer.map(r => r.nom).join(", ")})` : ""}
+- Clés à travailler : ${travailler.length} sur 9${travailler.length ? ` (${travailler.map(r => r.nom).join(", ")})` : ""}
+- Affirmations évaluées « Plutôt oui » ou « Tout à fait » : ${positives} sur ${notes.length} répondues, soit ${pctPositives} %
+- Scores moyens par clé (sur 5) : ${moyennes || "aucun score exploitable"}
+
+Après ton analyse, ajoute une section qui commence EXACTEMENT par la ligne « ${BILAN_MARQUEUR} » (seule sur sa ligne), suivie du bilan d'action : 150 à 250 mots, quatre paragraphes sans titres (1. intention de l'action, 2. réalisation avec les volumes saisis, 3. forces, 4. points à travailler et perspectives). Registre institutionnel et évaluatif, rédigé à la troisième personne (« la structure », « l'accompagnement »), sans tutoiement, sans vouvoiement, sans emoji et sans mise en forme markdown. Les paragraphes 3 et 4 citent les statistiques ci-dessus (clés par zone, scores sur 5, pourcentage d'affirmations positives). N'invente aucun chiffre qui ne figure pas dans ces données et ne mentionne aucun nom de personne.`;
+    }
 
     const prompt = `Un professionnel vient de remplir un diagnostic de l'engagement (cadre Lit uP). Voici les données :
 
@@ -415,7 +476,7 @@ ${precisionsText ? `PRÉCISIONS DU PROFESSIONNEL PAR CLÉ :\n${precisionsText}` 
 
 ${champLibre ? `COMMENTAIRE LIBRE :\n"${champLibre}"` : ""}
 
-Génère une analyse personnalisée en respectant strictement la posture définie dans tes instructions système : équilibre questions / pistes concrètes (au moins 1-2 actions concrètes par clé à travailler), encourage à demander aux jeunes leurs idées, cite UNIQUEMENT les outils BAO qui figurent dans ta liste, et propose un diagnostic AVEC les jeunes si beaucoup d'incertitudes. Réponds en français, paragraphes courts, ton professionnel et chaleureux.`;
+Génère une analyse personnalisée en respectant strictement la posture définie dans tes instructions système : équilibre questions / pistes concrètes (au moins 1-2 actions concrètes par clé à travailler), encourage à demander aux jeunes leurs idées, cite UNIQUEMENT les outils BAO qui figurent dans ta liste, et propose un diagnostic AVEC les jeunes si beaucoup d'incertitudes. Réponds en français, paragraphes courts, ton professionnel et chaleureux.${sectionBilan}`;
 
     try {
       // Récupérer l'utilisateur pour le tracker dans le quota mensuel + tagger l'analyse pour la relecture admin
@@ -457,6 +518,14 @@ Génère une analyse personnalisée en respectant strictement la posture défini
             objectif_accompagnement: objectifsAccompagnementLabel || undefined,
             precisions: precisions,
             commentaire_libre: champLibre,
+            // Champs du bilan d'action : conservés dans full_context pour la
+            // relecture admin (et le prompt complet est déjà dans le hash du cache).
+            bilan_champs: avecBilan ? {
+              nb_seances: bilan.nb_seances.trim() || null,
+              nb_heures: bilan.nb_heures.trim() || null,
+              description: bilan.description.trim() || null,
+              commentaire: bilan.commentaire.trim() || null,
+            } : undefined,
             user_id: userIdForApi,
             user_email: userEmailForApi,
           },
@@ -465,7 +534,14 @@ Génère une analyse personnalisée en respectant strictement la posture défini
       let statutIA: "ok" | "quota" | "erreur" = "erreur";
       if (apiRes.ok) {
         const data = await apiRes.json();
-        const text = data.text || data.content?.[0]?.text || "Analyse indisponible.";
+        let text = data.text || data.content?.[0]?.text || "Analyse indisponible.";
+        // Si un bilan d'action a été demandé, il arrive après le repère fixe :
+        // on le sépare de l'analyse pour l'afficher dans sa propre carte.
+        const idxMarqueur = text.indexOf(BILAN_MARQUEUR);
+        if (idxMarqueur !== -1) {
+          setBilanText(text.slice(idxMarqueur + BILAN_MARQUEUR.length).trim());
+          text = text.slice(0, idxMarqueur).trim();
+        }
         setAnalysisText(text);
         setChatMessages([{ role: "assistant", content: text }]);
         statutIA = "ok";
@@ -509,7 +585,7 @@ Génère une analyse personnalisée en respectant strictement la posture défini
       });
     }
     setLoading(false);
-    setStep(2);
+    setStep(3);
   }
 
   /* ── Sauvegarde explicite vers Supabase (bouton "Sauvegarder l'analyse") ── */
@@ -548,6 +624,15 @@ Génère une analyse personnalisée en respectant strictement la posture défini
         scores_detail: Object.fromEntries(results.map(r => [r.nom, { q1: r.q1, q2: r.q2, zone: r.zone }])), // détail dans scores_detail
         alertes: alertes,
         analysis_text: analysisText || null, // 🆕 texte de l'analyse IA pour réaffichage dans Mon Espace
+        // Bilan d'action (étape optionnelle) : texte généré et champs saisis,
+        // réaffichés dans Mon espace. Null si l'étape a été passée.
+        bilan_action: bilanText || null,
+        bilan_champs: bilanText ? {
+          nb_seances: bilan.nb_seances.trim() || null,
+          nb_heures: bilan.nb_heures.trim() || null,
+          description: bilan.description.trim() || null,
+          commentaire: bilan.commentaire.trim() || null,
+        } : null,
       };
       const { data, error } = await supabase.from("analyses").insert(payload).select("id").single();
       if (error) {
@@ -631,7 +716,7 @@ Génère une analyse personnalisée en respectant strictement la posture défini
     contributionBox: { marginTop: "10px", padding: "12px", background: "#f0fdf4", borderRadius: "8px", border: "1px solid #d1fae5" } as React.CSSProperties,
   };
 
-  const stepLabels = ["Contexte", "Évaluation des 9 clés", "Résultats"];
+  const stepLabels = ["Contexte", "Évaluation des 9 clés", "Bilan d'action", "Résultats"];
 
   /* ═══════════════════════════════════════════
      RENDER
@@ -975,26 +1060,122 @@ Génère une analyse personnalisée en respectant strictement la posture défini
 
             <div style={S.nav}>
               <button style={S.btn2} onClick={() => setStep(0)}>← Retour</button>
-              <button style={{ ...S.btn1, ...(canStep1 && !loading ? {} : S.dis) }} disabled={!canStep1 || loading} onClick={handleSubmit}>
-                {loading ? (
-                  <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
-                    <span
-                      style={{
-                        display: "inline-block",
-                        width: "14px",
-                        height: "14px",
-                        border: "2px solid rgba(255,255,255,0.3)",
-                        borderTopColor: "white",
-                        borderRadius: "50%",
-                        animation: "spin 0.8s linear infinite",
-                      }}
-                    />
-                    Analyse en cours…
-                  </span>
-                ) : (
-                  "🔍 Lancer le diagnostic"
-                )}
+              <button style={{ ...S.btn1, ...(canStep1 ? {} : S.dis) }} disabled={!canStep1} onClick={() => setStep(2)}>
+                Continuer →
               </button>
+            </div>
+          </div>
+        )}
+
+        {/* ═══════ STEP 2 : BILAN D'ACTION (OPTIONNEL) ═══════ */}
+        {step === 2 && (
+          <div>
+            {/* « Passer cette étape » visible dès l'arrivée, en haut comme en bas */}
+            <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: "16px" }}>
+              <button
+                style={{ padding: "9px 20px", borderRadius: "20px", fontSize: "13px", fontWeight: 700, cursor: loading ? "wait" : "pointer", border: "2px solid var(--line-strong)", background: "white", color: "var(--anthracite)", fontFamily: "inherit", opacity: loading ? 0.5 : 1 }}
+                disabled={loading}
+                onClick={() => handleSubmit(true)}
+              >
+                Passer cette étape →
+              </button>
+            </div>
+
+            <h1 style={S.title}>
+              Bilan d&apos;action
+              <span style={{ ...S.beta, background: "var(--canard-light)", color: "var(--canard-dark)" }}>Optionnel</span>
+            </h1>
+            <p style={S.sub}>
+              Si vous le souhaitez, décrivez l&apos;action menée : l&apos;IA rédigera un bilan synthétique prêt à copier-coller
+              (rapport d&apos;activité, financeur, hiérarchie). Tous les champs sont facultatifs, et vous pouvez passer
+              directement aux résultats.
+            </p>
+
+            {/* Rappel : ces informations viennent du contexte, inutile de les ressaisir */}
+            <div style={{ display: "flex", gap: "8px", alignItems: "flex-start", background: "white", border: "1px dashed var(--line-strong)", borderRadius: "10px", padding: "10px 14px", marginBottom: "20px", fontSize: "12px", color: "var(--muted)", lineHeight: 1.5 }}>
+              <span>ℹ️</span>
+              <span>
+                <strong style={{ color: "var(--anthracite)" }}>Déjà repris de votre contexte</strong> : le nombre de jeunes{ctx.nb_jeunes ? ` (${ctx.nb_jeunes})` : ""}, la thématique et les objectifs de l&apos;accompagnement. Inutile de les ressaisir, ils seront intégrés au bilan.
+              </span>
+            </div>
+
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "12px", marginBottom: "20px" }}>
+              <div>
+                <label style={S.label}>Nombre de séances <span style={{ fontWeight: 400, color: "var(--muted)", fontSize: "11px" }}>(facultatif)</span></label>
+                <input
+                  type="number"
+                  min="0"
+                  value={bilan.nb_seances}
+                  onChange={e => setBilan(p => ({ ...p, nb_seances: e.target.value }))}
+                  placeholder="Ex : 6"
+                  style={{ width: "100%", padding: "10px 12px", borderRadius: "8px", border: "2px solid var(--line-strong)", fontFamily: "inherit", fontSize: "13px", boxSizing: "border-box" }}
+                />
+              </div>
+              <div>
+                <label style={S.label}>Nombre d&apos;heures au total <span style={{ fontWeight: 400, color: "var(--muted)", fontSize: "11px" }}>(facultatif)</span></label>
+                <input
+                  type="number"
+                  min="0"
+                  value={bilan.nb_heures}
+                  onChange={e => setBilan(p => ({ ...p, nb_heures: e.target.value }))}
+                  placeholder="Ex : 18"
+                  style={{ width: "100%", padding: "10px 12px", borderRadius: "8px", border: "2px solid var(--line-strong)", fontFamily: "inherit", fontSize: "13px", boxSizing: "border-box" }}
+                />
+              </div>
+            </div>
+
+            <div style={S.field}>
+              <label style={S.label}>Description synthétique de l&apos;action <span style={{ fontWeight: 400, color: "var(--muted)", fontSize: "11px" }}>(facultatif)</span></label>
+              <textarea
+                style={{ ...S.precisionTa, marginTop: 0 }}
+                placeholder="Ex : ateliers hebdomadaires autour du jeu Speak uP, préparation d'une restitution devant les familles…"
+                value={bilan.description}
+                onChange={e => setBilan(p => ({ ...p, description: e.target.value }))}
+              />
+            </div>
+
+            <div style={S.field}>
+              <label style={S.label}>Commentaire libre sur le déroulé <span style={{ fontWeight: 400, color: "var(--muted)", fontSize: "11px" }}>(facultatif)</span></label>
+              <textarea
+                style={{ ...S.precisionTa, marginTop: 0 }}
+                placeholder="Ce qui a bien fonctionné, les difficultés rencontrées, les évolutions observées…"
+                value={bilan.commentaire}
+                onChange={e => setBilan(p => ({ ...p, commentaire: e.target.value }))}
+              />
+              <div style={{ fontSize: "12px", color: "var(--prune)", marginTop: "6px" }}>Rappel : n&apos;indiquez aucun nom de jeune.</div>
+            </div>
+
+            <div style={S.nav}>
+              <button style={{ ...S.btn2, ...(loading ? S.dis : {}) }} disabled={loading} onClick={() => setStep(1)}>← Retour</button>
+              <div style={{ display: "flex", gap: "12px", flexWrap: "wrap" }}>
+                <button
+                  style={{ padding: "12px 24px", borderRadius: "24px", fontSize: "13px", fontWeight: 700, cursor: loading ? "wait" : "pointer", border: "2px solid var(--line-strong)", background: "white", color: "var(--anthracite)", fontFamily: "inherit", opacity: loading ? 0.5 : 1 }}
+                  disabled={loading}
+                  onClick={() => handleSubmit(true)}
+                >
+                  Passer cette étape
+                </button>
+                <button style={{ ...S.btn1, ...(loading ? S.dis : {}) }} disabled={loading} onClick={() => handleSubmit(false)}>
+                  {loading ? (
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
+                      <span
+                        style={{
+                          display: "inline-block",
+                          width: "14px",
+                          height: "14px",
+                          border: "2px solid rgba(255,255,255,0.3)",
+                          borderTopColor: "white",
+                          borderRadius: "50%",
+                          animation: "spin 0.8s linear infinite",
+                        }}
+                      />
+                      Analyse en cours…
+                    </span>
+                  ) : (
+                    "🔍 Lancer le diagnostic"
+                  )}
+                </button>
+              </div>
             </div>
 
             {/* Bloc d'attente pédagogique pendant la génération */}
@@ -1026,15 +1207,15 @@ Génère une analyse personnalisée en respectant strictement la posture défini
                   Diagnostic en cours…
                 </div>
                 <div style={{ opacity: 0.8, fontSize: "12px" }}>
-                  Elle s'appuie sur le corpus pédagogique Lit uP et les outils de la BAO pour vous proposer des pistes adaptées. Cela peut prendre 20 à 40 secondes.
+                  Elle s&apos;appuie sur le corpus pédagogique Lit uP et les outils de la BAO pour vous proposer des pistes adaptées. Cela peut prendre 20 à 40 secondes.
                 </div>
               </div>
             )}
           </div>
         )}
 
-        {/* ═══════ STEP 2 : RÉSULTATS ═══════ */}
-        {step === 2 && (
+        {/* ═══════ STEP 3 : RÉSULTATS ═══════ */}
+        {step === 3 && (
           <div>
             <h1 style={S.title}>Résultats du diagnostic</h1>
 
@@ -1154,6 +1335,39 @@ Génère une analyse personnalisée en respectant strictement la posture défini
               </div>
             )}
 
+            {/* Bilan d'action à copier (généré seulement si l'étape optionnelle a été remplie) */}
+            {bilanText && (
+              <div style={{ background: "#fef9e7", borderLeft: "4px solid #FCC33E", borderRadius: "14px", padding: "22px 24px", marginBottom: "16px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px", marginBottom: "12px", flexWrap: "wrap" }}>
+                  <h2 style={{ fontSize: "17px", fontWeight: 800, margin: 0, color: "var(--anthracite)" }}>📋 Bilan d&apos;action à copier</h2>
+                  <button
+                    onClick={() => {
+                      navigator.clipboard.writeText(bilanText).then(() => {
+                        setBilanCopie(true);
+                        setTimeout(() => setBilanCopie(false), 2500);
+                      });
+                    }}
+                    style={{
+                      display: "inline-flex", alignItems: "center", gap: "7px",
+                      padding: "9px 18px", borderRadius: "20px", fontSize: "13px", fontWeight: 700,
+                      cursor: "pointer", border: "none", fontFamily: "inherit",
+                      background: bilanCopie ? "#16a34a" : "var(--canard)", color: "white",
+                      transition: "background 0.2s",
+                    }}
+                  >
+                    {bilanCopie ? <Check size={14} /> : <Copy size={14} />}
+                    {bilanCopie ? "Copié !" : "Copier le texte"}
+                  </button>
+                </div>
+                <div style={{ background: "white", border: "1px solid var(--line)", borderRadius: "10px", padding: "16px 18px", fontSize: "13px", lineHeight: 1.65, color: "var(--anthracite)", whiteSpace: "pre-wrap" }}>
+                  {bilanText}
+                </div>
+                <div style={{ fontSize: "12px", color: "var(--muted)", fontStyle: "italic", marginTop: "10px" }}>
+                  ⚠️ Relisez et adaptez ce texte avant de le transmettre : il a été rédigé par une IA à partir de vos réponses.
+                </div>
+              </div>
+            )}
+
             {/* Chat */}
             <div style={S.chatBox}>
               <div style={{ padding: "16px 20px", borderBottom: "1px solid var(--line)" }}>
@@ -1174,7 +1388,7 @@ Génère une analyse personnalisée en respectant strictement la posture défini
 
             {/* Restart */}
             <div style={{ marginTop: "24px", textAlign: "center" }}>
-              <button style={S.btn2} onClick={() => { setStep(0); setAnswers({}); setPrecisions({}); setShowPrecision({}); setChampLibre(""); setResults([]); setAnalysisText(""); setChatMessages([]); setContributions({}); }}>
+              <button style={S.btn2} onClick={() => { setStep(0); setAnswers({}); setPrecisions({}); setShowPrecision({}); setChampLibre(""); setResults([]); setAnalysisText(""); setChatMessages([]); setContributions({}); setBilan({ nb_seances: "", nb_heures: "", description: "", commentaire: "" }); setBilanText(""); setBilanCopie(false); }}>
                 🔄 Refaire un diagnostic
               </button>
             </div>

@@ -745,7 +745,8 @@ table Airtable et son mapping Make.
 #### Auto-diagnostic du pro : décisions prises le 11 octobre 2026, à développer
 
 Trois évolutions de `/bao/diagnostic-pro`. Les points 1 et 2 sont livrés
-(PR #12, 11 octobre 2026), le point 3 reste à faire (mockup d'abord).
+(PR #12, 11 octobre 2026), le point 3 est développé (8 décembre 2026,
+mockup validé puis code sur la branche de session, voir ci-dessous).
 
 1. **Option « Autre (précisez) »** (fait) sur trois questions du contexte : niveau de
    connaissance des jeunes, fréquence des rencontres, objectif principal de
@@ -767,23 +768,35 @@ Trois évolutions de `/bao/diagnostic-pro`. Les points 1 et 2 sont livrés
    la motivation et le pouvoir d'agir) ; ses limites (elle peut se tromper,
    elle guide et aide sans prescrire, elle appelle esprit critique, regard
    éducatif et prise de recul). Vouvoiement.
-3. **Bilan d'action à copier-coller** (à faire). Choix retenu : une étape optionnelle
-   entre l'évaluation des 9 clés et les résultats, avec un bouton « Passer
-   cette étape » visible dès l'arrivée (en haut et en bas). Pourquoi : un seul
-   appel IA, une seule unité de quota, et le bilan profite de tout le
-   contexte. Six champs, tous facultatifs : nombre de jeunes, nombre de
-   séances, nombre d'heures au total, objectif de l'action, description
-   synthétique, commentaire libre sur le déroulé (rappel : aucun nom de
-   jeune). Le prompt gagne une cinquième section, produite seulement si des
-   champs sont remplis : 150 à 250 mots, registre institutionnel, sans
-   tutoiement ni emoji, quatre paragraphes (intention, réalisation, forces,
-   à travailler), séparée de l'analyse par un repère fixe. À l'écran, une
-   carte « Bilan d'action à copier » avec bouton « Copier le texte » et la
-   mention « relisez et adaptez avant de transmettre ». Sauvegarde : deux
-   colonnes sur `analyses` (texte du bilan, champs saisis), migration
-   idempotente, réaffichage dans Mon espace ; les champs rejoignent aussi
-   `diagnostic_analyses.full_context`. Un mockup HTML de l'étape et de la
-   carte précède le code (§12).
+3. **Bilan d'action à copier-coller** (développé le 8 décembre 2026, mockup
+   validé). Une étape optionnelle entre l'évaluation des 9 clés et les
+   résultats, avec un bouton « Passer cette étape » visible dès l'arrivée
+   (en haut et en bas). Pourquoi : un seul appel IA, une seule unité de
+   quota, et le bilan profite de tout le contexte. Décisions prises à la
+   validation du mockup :
+   - **Quatre champs** (et non six), tous facultatifs : nombre de séances,
+     nombre d'heures au total, description synthétique, commentaire libre sur
+     le déroulé (rappel : aucun nom de jeune). Le nombre de jeunes, la
+     thématique et les objectifs sont déjà demandés au contexte : un encart
+     « Déjà repris de votre contexte » le dit, pas de ressaisie.
+   - Mise en page compacte (champs chiffrés sur une ligne), carte résultat
+     fond crème et liseré jaune, bouton « Copier le texte » (icône Lucide)
+     dans l'en-tête, mention « relisez et adaptez avant de transmettre ».
+   - Le bilan est **évaluatif et chiffré**, pas descriptif : quatre
+     paragraphes sans titres (intention, réalisation, forces, à travailler),
+     150 à 250 mots, registre institutionnel à la troisième personne. Les
+     statistiques citées (clés par zone, scores moyens sur 5, % d'affirmations
+     « Plutôt oui » ou « Tout à fait ») sont **calculées côté client** et
+     injectées dans le prompt comme données à reprendre telles quelles,
+     jamais recalculées par l'IA. Limite assumée : des pourcentages de
+     réponses des jeunes relèveraient du baromètre jetons, pas de cet outil.
+   - Repère fixe `=== BILAN D'ACTION ===` (constante `BILAN_MARQUEUR`) entre
+     l'analyse et le bilan dans la réponse IA ; le hash du cache couvre les
+     champs puisqu'il inclut le prompt complet.
+   - Sauvegarde : colonnes `analyses.bilan_action` et `analyses.bilan_champs`
+     (migration `20261208220708_bilan_action_analyses.sql`, appliquée en
+     base), réaffichage dans Mon espace ; les champs rejoignent aussi
+     `diagnostic_analyses.full_context` via `diagnosticContext.bilan_champs`.
 
 #### Sécurité, à traiter avant d'ouvrir des accès
 
@@ -883,6 +896,7 @@ git log --pretty=format:'%ad | %an | %s' --date=short
 | 10 octobre 2026 | Claude | Bouton œil pour afficher ou masquer le mot de passe sur tous les champs (PR #9, composant `components/PasswordInput.tsx`) |
 | 11 octobre 2026 | Claude | Auto-diagnostic ouvert en bêta (PR #12) : carte reliée à `/bao/diagnostic-pro`, modale d'avertissement, rappel près de l'analyse, option « Autre (précisez) » sur trois questions du contexte |
 | 6 novembre 2026 | Claude | Suivi analytics du baromètre et de l'auto-diagnostic : événements `barometre_analyse` et `diagnostic_pro` enrichis (scores, clés en alerte, tranches d'âge, zones), champ tranches d'âge dans le formulaire du baromètre, cartes « Clés les plus souvent à renforcer » et « Tranches d'âge » dans `/admin/impact` |
+| 8 décembre 2026 | Claude | Bilan d'action à copier-coller dans le diagnostic pro (PR #18) : étape optionnelle à 4 champs, bilan institutionnel chiffré généré avec l'analyse (stats calculées côté client), carte « Bilan d'action à copier », colonnes `analyses.bilan_action` et `bilan_champs`, réaffichage dans Mon espace |
 
 **Convention** : on ajoute une ligne ici quand un jalon est mergé sur `main`
 (une fonctionnalité visible, une migration de schéma, un correctif de
